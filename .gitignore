@@ -1,0 +1,26 @@
+node_modules/
+build/
+dist/
+dist-exe/
+release/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# User Runtime Vaults, Credentials, Proxies & Session Data (NEVER commit to GitHub)
+data/
+*.vault.json
+polycore-vault.json
+*.db
+*.sqlite
+*.sqlite3
+
+# Compiled Desktop & Mobile Binaries
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.apk
+*.aab

@@ -1,0 +1,6 @@
+{
+  "name": "PolyCore",
+  "description": "Isolated anti-detect browser workspace with per-profile proxy routing, automatic IP detection, credential auto-login vaults, and 3D topology inspection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
