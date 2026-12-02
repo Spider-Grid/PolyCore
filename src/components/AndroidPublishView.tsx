@@ -294,38 +294,50 @@ npx cap open android
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className={`text-sm font-semibold ${titleCls}`}>
-              03. Open Source GitHub Publishing & Portable PolyCore.exe Releases
+              03. Unzip &amp; Run on Windows Desktop (.exe / .zip) + GitHub Release
             </h3>
             <p className={`text-xs ${subCls} mt-0.5`}>
-              User vaults (`data/`), credentials, and proxy cookies are excluded by `.gitignore` so zero private data is committed to GitHub. Tagged pushes or workflow runs build a clean portable `PolyCore.exe` automatically via `.github/workflows/release-exe.yml`.
+              Download the clean Desktop Kit ZIP, unzip it anywhere on your Windows Desktop, and double-click <span className="font-mono">2_Build_PolyCore_EXE.bat</span> to output a standalone <span className="font-mono">PolyCore.exe</span> (or run <span className="font-mono">1_Run_PolyCore_Desktop.bat</span> immediately). User vaults (<span className="font-mono">data/</span>) and credentials are never included.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              handleCopy(
-                'gh',
-                `git add .\ngit commit -m "Release PolyCore v1.0.0"\ngit tag v1.0.0\ngit push origin main --tags`
-              )
-            }
-            className={copyBtnCls}
-          >
-            {copiedKey === 'gh' ? (
-              <Check className={`w-3.5 h-3.5 ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`} />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            {copiedKey === 'gh' ? 'Copied' : 'Copy GitHub Commands'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href="/api/export/desktop-zip"
+              download="PolyCore-Desktop.zip"
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Desktop Kit (.zip)
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                handleCopy(
+                  'gh',
+                  `git add .\ngit commit -m "Release PolyCore v1.0.0"\ngit tag v1.0.0\ngit push origin main --tags`
+                )
+              }
+              className={copyBtnCls}
+            >
+              {copiedKey === 'gh' ? (
+                <Check className={`w-3.5 h-3.5 ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`} />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === 'gh' ? 'Copied' : 'Copy GitHub Commands'}
+            </button>
+          </div>
         </div>
         <pre className={preCls}>
-{`# Safe open-source publish (all user data/, .env, and *.vault.json files stay local via .gitignore)
-git status
+{`# Option A: Unzip PolyCore-Desktop.zip on Windows Desktop and double-click:
+#   1_Run_PolyCore_Desktop.bat  -> launches PolyCore desktop app immediately
+#   2_Build_PolyCore_EXE.bat    -> builds standalone release\\PolyCore.exe & release\\PolyCore-win-x64.zip
+
+# Option B: Publish to GitHub (private vaults/data/ ignored via .gitignore) for auto .exe builds:
 git add .
 git commit -m "Release PolyCore v1.0.0"
 git tag v1.0.0
-git push origin main --tags
-# GitHub Actions (.github/workflows/release-exe.yml) builds portable PolyCore.exe for users to download.`}
+git push origin main --tags`}
         </pre>
       </div>
     </div>

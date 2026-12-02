@@ -5,6 +5,8 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import express from 'express';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
@@ -20,8 +22,148 @@ import type {
 } from './src/types/polycore.ts';
 
 const PORT = 3000;
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = fs.existsSync(path.resolve(CURRENT_DIR, 'package.json'))
+  ? CURRENT_DIR
+  : fs.existsSync(path.resolve(CURRENT_DIR, '..', 'package.json'))
+    ? path.resolve(CURRENT_DIR, '..')
+    : process.cwd();
+const DATA_DIR = process.env.POLYCORE_DATA_DIR
+  ? path.resolve(process.env.POLYCORE_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const VAULT_FILE = path.resolve(DATA_DIR, 'polycore-vault.json');
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipArchive(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
+    const uncompressed = entry.data;
+    const compressed = zlib.deflateRawSync(uncompressed);
+    const useDeflate = compressed.length < uncompressed.length;
+    const payload = useDeflate ? compressed : uncompressed;
+    const method = useDeflate ? 8 : 0;
+    const sum = crc32(uncompressed);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(sum, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(uncompressed.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, payload);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(sum, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(uncompressed.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDirSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
+
+function collectSafeDesktopFiles(
+  dir: string,
+  rootDir: string,
+  out: Array<{ name: string; data: Buffer }>
+) {
+  const skipDirs = new Set([
+    'node_modules',
+    'data',
+    '.git',
+    'dist-exe',
+    'release',
+    'coverage',
+    '.aistudio',
+  ]);
+  const items = fs.readdirSync(dir, { withFileTypes: true });
+  for (const item of items) {
+    if (skipDirs.has(item.name)) continue;
+    if (
+      item.name.startsWith('.env') &&
+      item.name !== '.env.example'
+    ) {
+      continue;
+    }
+    if (
+      item.name.endsWith('.vault.json') ||
+      item.name === 'polycore-vault.json' ||
+      item.name.endsWith('.exe') ||
+      item.name.endsWith('.log') ||
+      item.name.endsWith('.sqlite') ||
+      item.name.endsWith('.db')
+    ) {
+      continue;
+    }
+    const full = path.join(dir, item.name);
+    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+    if (item.isDirectory()) {
+      collectSafeDesktopFiles(full, rootDir, out);
+    } else if (item.isFile()) {
+      out.push({
+        name: `PolyCore-Desktop/${rel}`,
+        data: fs.readFileSync(full),
+      });
+    }
+  }
+}
 
 interface WorkspaceStore {
   profiles: BrowserProfile[];
@@ -1021,7 +1163,7 @@ async function startServer() {
           let css = '';
           res.setEncoding('utf8');
           res.on('data', (chunk) => {
-            if (css.length < 250000) css += chunk;
+            if (css.length < 700000) css += chunk;
           });
           res.on('end', () => resolve(rewriteCssAssetUrls(css, cssUrl.toString())));
         }
@@ -1160,10 +1302,36 @@ async function startServer() {
     const client = url.protocol === 'https:' ? https : http;
     const cookieHeader = getCookieHeaderForProfile(profile.id, url.hostname);
 
+    const fp = profile.fingerprint;
+    const major = (fp.engineVersion || '134').split('.')[0] || '134';
+    const platformHint = fp.os.includes('Windows')
+      ? '"Windows"'
+      : fp.os.includes('macOS')
+        ? '"macOS"'
+        : fp.os.includes('Android')
+          ? '"Android"'
+          : fp.os.includes('iOS')
+            ? '"iOS"'
+            : '"Linux"';
+    const mobileHint = fp.os.includes('Android') || fp.os.includes('iOS') ? '?1' : '?0';
+    const primaryLang = fp.locale || fp.languages[0] || 'en-US';
+
     const headers: Record<string, string> = {
-      'User-Agent': profile.fingerprint.userAgent,
-      'Accept-Language': profile.fingerprint.languages.join(','),
-      Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
+      'User-Agent': fp.userAgent,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      'Accept-Language': `${primaryLang},en;q=0.9`,
+      ...(fp.engine === 'chromium'
+        ? {
+            'Sec-Ch-Ua': `"Chromium";v="${major}", "Not:A-Brand";v="24", "Google Chrome";v="${major}"`,
+            'Sec-Ch-Ua-Mobile': mobileHint,
+            'Sec-Ch-Ua-Platform': platformHint,
+          }
+        : {}),
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': extraHeaders.Referer ? 'same-origin' : 'none',
+      'Sec-Fetch-User': '?1',
+      'Upgrade-Insecure-Requests': '1',
       ...extraHeaders,
     };
     if (cookieHeader) {
@@ -1209,7 +1377,7 @@ async function startServer() {
           let data = '';
           response.setEncoding('utf8');
           response.on('data', (chunk) => {
-            if (data.length < 400000) data += chunk;
+            if (data.length < 1500000) data += chunk;
           });
           response.on('end', () => {
             resolve({
@@ -1716,6 +1884,32 @@ Start-Process explorer.exe $dir
     res.send(ps1);
   });
 
+  app.get('/api/export/desktop-zip', (_req, res) => {
+    try {
+      const entries: Array<{ name: string; data: Buffer }> = [];
+      collectSafeDesktopFiles(APP_ROOT, APP_ROOT, entries);
+
+      const runBat = `@echo off\r\ntitle PolyCore Desktop Browser\r\ncd /d "%~dp0"\r\nwhere node >nul 2>nul || (\r\n  echo Node.js 20+ is required. Opening nodejs.org...\r\n  start "" "https://nodejs.org/"\r\n  pause\r\n  exit /b 1\r\n)\r\nif not exist "node_modules" (\r\n  echo Installing PolyCore desktop dependencies on first launch...\r\n  call npm install --omit=dev\r\n)\r\nif not exist "dist\\index.html" (\r\n  echo Building PolyCore desktop web interface...\r\n  call npm run build\r\n)\r\nif not exist "dist-server\\server.mjs" (\r\n  call npm run build:server\r\n)\r\nstart "" "http://127.0.0.1:3000"\r\nset NODE_ENV=production\r\nnode dist-server\\server.mjs\r\n`;
+
+      const buildExeBat = `@echo off\r\ntitle PolyCore Windows EXE Builder\r\ncd /d "%~dp0"\r\nwhere node >nul 2>nul || (\r\n  echo Node.js 20+ is required to compile PolyCore.exe.\r\n  start "" "https://nodejs.org/"\r\n  pause\r\n  exit /b 1\r\n)\r\necho Installing dependencies and compiling PolyCore...\r\ncall npm install\r\ncall npm run build\r\ncall npm run build:server\r\ncall npm install --no-save electron electron-builder\r\ncall npx electron-builder --win portable zip --config.appId=com.polycore.browser --config.productName=PolyCore --config.directories.output=release --config.files="dist/**,dist-server/**,electron/main.cjs,package.json,node_modules/**" --config.extraMetadata.main="electron/main.cjs"\r\necho.\r\necho Done! Your standalone PolyCore.exe and Desktop ZIP are inside "%~dp0release\\"\r\nif exist "release" start "" explorer.exe "%~dp0release"\r\npause\r\n`;
+
+      entries.push(
+        { name: 'PolyCore-Desktop/1_Run_PolyCore_Desktop.bat', data: Buffer.from(runBat, 'utf8') },
+        { name: 'PolyCore-Desktop/2_Build_PolyCore_EXE.bat', data: Buffer.from(buildExeBat, 'utf8') }
+      );
+
+      const zipBuf = buildZipArchive(entries);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="PolyCore-Desktop.zip"');
+      res.setHeader('Content-Length', String(zipBuf.length));
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to package desktop zip bundle',
+      });
+    }
+  });
+
   app.post('/api/proxy/geolocate-ip', async (req, res) => {
     const store = loadStore();
     const { profileId, ip, port, protocol, label } = (req.body || {}) as {
@@ -1909,7 +2103,9 @@ Start-Process explorer.exe $dir
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
+      ? path.resolve(APP_ROOT, 'dist')
+      : path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));

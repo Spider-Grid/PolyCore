@@ -415,29 +415,66 @@ export function LaunchedWorkspace({
           (clickEvent) => {
             const target = clickEvent.target as HTMLElement | null;
             const anchor = target?.closest('a') as HTMLAnchorElement | null;
-            if (!anchor) return;
-            const rawHref = anchor.getAttribute('href')?.trim() || '';
-            if (
-              !rawHref ||
-              rawHref.startsWith('#') ||
-              /^(mailto:|tel:|javascript:)/i.test(rawHref)
-            ) {
+            if (anchor) {
+              const rawHref = anchor.getAttribute('href')?.trim() || '';
+              if (
+                !rawHref ||
+                rawHref.startsWith('#') ||
+                /^(mailto:|tel:|javascript:)/i.test(rawHref)
+              ) {
+                return;
+              }
+              clickEvent.preventDefault();
+              clickEvent.stopPropagation();
+              try {
+                const resolved = new URL(rawHref, baseUrl);
+                if (
+                  (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+                  resolved.hostname !== window.location.hostname &&
+                  resolved.hostname !== 'localhost' &&
+                  resolved.hostname !== '127.0.0.1'
+                ) {
+                  void navigateTab(resolved.toString());
+                }
+              } catch {
+                // ignore malformed link
+              }
               return;
             }
-            clickEvent.preventDefault();
-            clickEvent.stopPropagation();
-            try {
-              const resolved = new URL(rawHref, baseUrl);
-              if (
-                (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
-                resolved.hostname !== window.location.hostname &&
-                resolved.hostname !== 'localhost' &&
-                resolved.hostname !== '127.0.0.1'
-              ) {
-                void navigateTab(resolved.toString());
+
+            const roleBtn = target?.closest('[role="button"]') as HTMLElement | null;
+            const parentForm = roleBtn?.closest('form') as HTMLFormElement | null;
+            if (roleBtn && parentForm) {
+              const label = (roleBtn.textContent || roleBtn.getAttribute('aria-label') || '').trim();
+              if (/log\s*in|sign\s*in|submit|continue/i.test(label)) {
+                clickEvent.preventDefault();
+                clickEvent.stopPropagation();
+                try {
+                  const rawAction = parentForm.getAttribute('action')?.trim() || baseUrl;
+                  const resolvedAction = new URL(rawAction, baseUrl);
+                  if (
+                    (resolvedAction.protocol === 'http:' || resolvedAction.protocol === 'https:') &&
+                    resolvedAction.hostname !== window.location.hostname &&
+                    resolvedAction.hostname !== 'localhost' &&
+                    resolvedAction.hostname !== '127.0.0.1'
+                  ) {
+                    const fd = new FormData(parentForm);
+                    const fields: Array<{ name: string; value: string }> = [];
+                    fd.forEach((value, key) => {
+                      if (typeof value === 'string') {
+                        fields.push({ name: key, value });
+                      }
+                    });
+                    void submitSiteForm(
+                      resolvedAction.toString(),
+                      parentForm.getAttribute('method') || 'POST',
+                      fields
+                    );
+                  }
+                } catch {
+                  // ignore malformed form action
+                }
               }
-            } catch {
-              // ignore malformed link
             }
           },
           true
@@ -2021,6 +2058,14 @@ export function LaunchedWorkspace({
                   Windows Desktop .EXE Packager ({fp.engine} {fp.engineVersion})
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="/api/export/desktop-zip"
+                    download="PolyCore-Desktop.zip"
+                    className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Desktop Kit (.zip)
+                  </a>
                   <a
                     href={`/api/export/desktop-kit/${profile.id}`}
                     download={`PolyCore_Build_${profile.id}.ps1`}

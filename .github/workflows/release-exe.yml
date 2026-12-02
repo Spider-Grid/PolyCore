@@ -21,18 +21,21 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install dependencies and build web bundle
+      - name: Install dependencies and build web & server bundles
         run: |
           npm ci
           npm run build
+          npm run build:server
 
-      - name: Package portable Windows .exe
+      - name: Package portable Windows .exe and unzip-ready Desktop .zip
         run: |
           npm install --no-save electron electron-builder
-          npx electron-builder --win portable --config.appId=com.polycore.browser --config.productName=PolyCore --config.directories.output=release --config.files="dist/**,server.ts,src/types/**,electron/main.cjs,package.json" --config.extraMetadata.main="electron/main.cjs"
+          npx electron-builder --win portable zip --config.appId=com.polycore.browser --config.productName=PolyCore --config.directories.output=release --config.files="dist/**,dist-server/**,electron/main.cjs,package.json,node_modules/**" --config.extraMetadata.main="electron/main.cjs"
 
-      - name: Upload PolyCore Windows .EXE Artifact
+      - name: Upload PolyCore Windows EXE & Desktop ZIP Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PolyCore-Windows-EXE
-          path: release/*.exe
+          name: PolyCore-Windows-Desktop
+          path: |
+            release/*.exe
+            release/*.zip
